@@ -16,7 +16,7 @@ import {
   deleteEntryProp,
   setEntryProp,
   getEntryProp,
-} from '../../utils/models.js';
+} from '../../utils/models';
 import * as converters from './converters-v2.js';
 
 const dataFormats = {
@@ -326,6 +326,9 @@ function getPopulateFromSchema(slug, deepness = 5) {
     if (!attribute) {
       continue;
     }
+
+    console.log('attribute', JSON.stringify(attribute, null, 2));
+    console.log('attributeName', attributeName);
 
     if (isComponentAttribute(attribute)) {
       populate[attributeName] = getPopulateFromSchema(attribute.component, deepness - 1);

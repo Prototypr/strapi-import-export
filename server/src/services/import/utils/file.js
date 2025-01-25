@@ -9,6 +9,7 @@ import fetch from 'node-fetch';
 import { isObjectSafe } from '../../../../libs/objects.js';
 
 async function findOrImportFile(fileEntry, user, { allowedFileTypes }) {
+  console.log('findOrImportFile', fileEntry);
   let obj = {};
   if (typeof fileEntry === 'string') {
     obj.url = fileEntry;
@@ -17,24 +18,47 @@ async function findOrImportFile(fileEntry, user, { allowedFileTypes }) {
   } else {
     throw new Error(`Invalid data format '${typeof fileEntry}' to import media. Only 'string', 'number', 'object' are accepted.`);
   }
+  console.log('findOrImportFile object:', JSON.stringify(obj, null, 2));
 
-  if (obj.url) {
-    const fileData = getFileDataFromRawUrl(obj.url);
-    if (!obj.name) {
-      obj.name = fileData.name;
-    }
-    if (!obj.hash) {
-      obj.hash = fileData.hash;
-    }
-  }
-
+  // First try to find file with existing hash or name
   let file = await findFile(obj, user, allowedFileTypes);
-
-  if (file && !isExtensionAllowed(file.ext.substring(1), allowedFileTypes)) {
-    file = null;
+  if (file) {
+    console.log('Found file using existing hash/name');
+    if (isExtensionAllowed(file.ext.substring(1), allowedFileTypes)) {
+      return file;
+    }
+    console.log('Found file has disallowed extension');
+    return null;
   }
 
-  return file;
+  // If not found and we have a URL, process it
+  if (obj.url) {
+    // Check if URL is absolute
+    const isAbsoluteUrl = obj.url.startsWith('http://') || obj.url.startsWith('https://');
+    console.log('URL is absolute:', isAbsoluteUrl);
+
+    if (isAbsoluteUrl) {
+      const fileData = getFileDataFromRawUrl(obj.url);
+      // Only override name/hash if they weren't provided
+      if (!obj.name) {
+        obj.name = fileData.name;
+      }
+      if (!obj.hash) {
+        obj.hash = fileData.hash;
+      }
+      
+      // Try finding again with the new hash/name
+      file = await findFile(obj, user, allowedFileTypes);
+      if (file && isExtensionAllowed(file.ext.substring(1), allowedFileTypes)) {
+        console.log('Found file after processing absolute URL');
+        return file;
+      }
+    } else {
+      console.log('Skipping URL processing for relative URL:', obj.url);
+    }
+  }
+
+  return null;
 }
 
 const findFile = async ({ hash, name, url, alternativeText, caption }, user, allowedFileTypes) => {
@@ -80,6 +104,29 @@ const importFile = async ({ url, name, alternativeText, caption }, user) => {
   let file;
   try {
     file = await fetchFile(url);
+    console.log('importFile', JSON.stringify(file, null, 2));
+
+    // let [uploadedFile] = await strapi
+    //   .plugin('upload')
+    //   .service('upload')
+    //   .upload(
+    //     {
+    //       files: {
+    //         name: file.name,
+    //         type: file.type,
+    //         size: file.size,
+    //         path: file.path,
+    //       },
+    //       data: {
+    //         fileInfo: {
+    //           name: name || file.name,
+    //           alternativeText: alternativeText || '',
+    //           caption: caption || '',
+    //         },
+    //       },
+    //     },
+    //     { user },
+    //   );
 
     let [uploadedFile] = await strapi
       .plugin('upload')
@@ -87,10 +134,10 @@ const importFile = async ({ url, name, alternativeText, caption }, user) => {
       .upload(
         {
           files: {
-            name: file.name,
-            type: file.type,
+            filepath: file.path,
+            originalFileName: file.name,
             size: file.size,
-            path: file.path,
+            mimetype: file.type,
           },
           data: {
             fileInfo: {
@@ -102,6 +149,7 @@ const importFile = async ({ url, name, alternativeText, caption }, user) => {
         },
         { user },
       );
+
 
     return uploadedFile;
   } catch (err) {
@@ -115,6 +163,7 @@ const importFile = async ({ url, name, alternativeText, caption }, user) => {
 };
 
 const fetchFile = async (url) => {
+  console.log('fetchFile', url);
   try {
     const response = await fetch(url);
     const contentType = response.headers.get('content-type')?.split(';')?.[0] || '';
@@ -204,6 +253,7 @@ const getFileTypeChecker = (type) => {
 };
 
 const getFileDataFromRawUrl = (rawUrl) => {
+  console.log('getFileDataFromRawUrl', rawUrl);
   const parsedUrl = new URL(decodeURIComponent(rawUrl));
 
   const name = trim(parsedUrl.pathname, '/').replace(/\//g, '-');
