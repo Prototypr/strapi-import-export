@@ -1,12 +1,12 @@
+import { head, toPairs } from 'lodash';
+import castArray from 'lodash/castArray';
 import cloneDeep from 'lodash/cloneDeep';
 import isEmpty from 'lodash/isEmpty';
 import omit from 'lodash/omit';
 import pick from 'lodash/pick';
-import castArray from 'lodash/castArray';
 import { extract, toArray } from '../../../libs/arrays.js';
 import { ObjectBuilder } from '../../../libs/objects.js';
 import { getModel, getModelAttributes, isComponentAttribute, isDynamicZoneAttribute, isMediaAttribute, isRelationAttribute } from '../../utils/models.js';
-import { head, toPairs } from 'lodash';
 import { findOrImportFile } from './utils/file.js';
 
 class IdMapper {
@@ -217,7 +217,7 @@ const updateOrCreate = async (
     dbEntry = await updateOrCreateCollectionTypeEntry(user, slug, fileId, fileEntry, { idField, importStage, fileIdToDbId });
   }
   if (dbEntry) {
-    fileIdToDbId.setMapping(slug, fileId, dbEntry.id);
+    fileIdToDbId.setMapping(slug, fileId, dbEntry.documentId || dbEntry.id);
   }
 };
 
@@ -358,7 +358,7 @@ const updateOrCreateCollectionTypeEntry = async (
 
   const whereBuilder = new ObjectBuilder();
   if (fileIdToDbId.getMapping(slug, fileId)) {
-    whereBuilder.extend({ id: fileIdToDbId.getMapping(slug, fileId) });
+    whereBuilder.extend({ documentId: fileIdToDbId.getMapping(slug, fileId) });
   } else if (fileEntry[idField]) {
     whereBuilder.extend({ [idField]: fileEntry[idField] });
   }
@@ -368,18 +368,15 @@ const updateOrCreateCollectionTypeEntry = async (
     let dbEntry = await strapi.db.query(slug).findOne({ where });
 
     if (!dbEntry) {
-      // deprecated:
-      // https://docs.strapi.io/dev-docs/migration/v4-to-v5/additional-resources/from-entity-service-to-document-service#create
-      // return strapi.entityService.create(slug, { data: fileEntry });
       return strapi.documents(slug).create({
         data: fileEntry,
+        status: 'published'
       });
     } else {
-      // deprecated:
-      // return strapi.entityService.update(slug, dbEntry.id, { data: omit(fileEntry, ['id']) });
       return strapi.documents(slug).update({
-        documentId: dbEntry.id,
-        data: omit(fileEntry, ['id'])
+        documentId: dbEntry.documentId,
+        data: omit(fileEntry, ["id"]),
+        status: 'published'
       });
     }
   } else {
@@ -393,24 +390,28 @@ const updateOrCreateCollectionTypeEntry = async (
     let dbEntryDefaultLocaleId = null;
     let dbEntry = await strapi.db.query(slug).findOne({ where, populate: ['localizations'] });
     if (isDatumInDefaultLocale) {
-      dbEntryDefaultLocaleId = dbEntry?.id || null;
+      dbEntryDefaultLocaleId = dbEntry?.documentId || null;
     } else {
       if (dbEntry) {
-        // If `dbEntry` has been found, `dbEntry` holds the data for the default locale and
-        // the data for other locales in its `localizations` attribute.
         const localizedEntries = [dbEntry, ...(dbEntry?.localizations || [])];
-        dbEntryDefaultLocaleId = localizedEntries.find((e) => e.locale === defaultLocale)?.id || null;
+        dbEntryDefaultLocaleId =
+          localizedEntries.find((e) => e.locale === defaultLocale)?.documentId || null;
         dbEntry = localizedEntries.find((e) => e.locale === fileEntry.locale) || null;
       } else {
-        // Otherwise try to find dbEntry for default locale through localized siblings.
         let idx = 0;
         const fileLocalizationsIds = fileEntry?.localizations || [];
         while (idx < fileLocalizationsIds.length && !dbEntryDefaultLocaleId && !dbEntry) {
           const dbId = fileIdToDbId.getMapping(slug, fileLocalizationsIds[idx]);
-          const localizedEntry = await strapi.db.query(slug).findOne({ where: { id: dbId }, populate: ['localizations'] });
-          const localizedEntries = localizedEntry != null ? [localizedEntry, ...(localizedEntry?.localizations || [])] : [];
+          const localizedEntry = await strapi.db
+            .query(slug)
+            .findOne({ where: { documentId: dbId }, populate: ['localizations'] });
+          const localizedEntries =
+            localizedEntry != null
+              ? [localizedEntry, ...(localizedEntry?.localizations || [])]
+              : [];
           if (!dbEntryDefaultLocaleId) {
-            dbEntryDefaultLocaleId = localizedEntries.find((e) => e.locale === defaultLocale)?.id || null;
+            dbEntryDefaultLocaleId =
+              localizedEntries.find((e) => e.locale === defaultLocale)?.documentId || null;
           }
           if (!dbEntry) {
             dbEntry = localizedEntries.find((e) => e.locale === fileEntry.locale) || null;
@@ -427,33 +428,36 @@ const updateOrCreateCollectionTypeEntry = async (
 
     if (isDatumInDefaultLocale) {
       if (!dbEntryDefaultLocaleId) {
-        // deprecated:  
-        // return strapi.entityService.create(slug, { data: fileEntry });
         return strapi.documents(slug).create({
           data: fileEntry,
+          status: 'published'
         });
       } else {
-        // deprecated:
-        // return strapi.entityService.update(slug, dbEntryDefaultLocaleId, { data: omit({ ...fileEntry }, ['id']) });
         return strapi.documents(slug).update({
           documentId: dbEntryDefaultLocaleId,
           data: omit({ ...fileEntry }, ['id']),
+          status: 'published'
         });
       }
     } else {
       if (!dbEntryDefaultLocaleId) {
-        throw new Error(`Could not find default locale entry to import localization for slug ${slug} (data ${JSON.stringify(fileEntry)})`);
+        throw new Error(
+          `Could not find default locale entry to import localization for slug ${slug} (data ${JSON.stringify(fileEntry)})`
+        );
       }
 
       if (!dbEntry) {
-        const insertLocalizedEntry = strapi.plugin('i18n').service('core-api').createCreateLocalizationHandler(getModel(slug));
-        return insertLocalizedEntry({ id: dbEntryDefaultLocaleId, data: omit({ ...fileEntry }, ['id']) });
-      } else {
-        // deprecated:
-        // return strapi.entityService.update(slug, dbEntry.id, { data: omit({ ...fileEntry }, ['id']) });
         return strapi.documents(slug).update({
-          documentId: dbEntry.id,
+          documentId: dbEntryDefaultLocaleId,
+          locale: fileEntry.locale,
           data: omit({ ...fileEntry }, ['id']),
+          status: 'published'
+        });
+      } else {
+        return strapi.documents(slug).update({
+          documentId: dbEntry.documentId,
+          data: omit({ ...fileEntry }, ['id']),
+          status: 'published'
         });
       }
     }
@@ -465,9 +469,22 @@ const updateOrCreateSingleTypeEntry = async (
   slug,
   fileId,
   fileEntry,
-  { importStage, fileIdToDbId },
+  { importStage, fileIdToDbId }
 ) => {
   const schema = getModel(slug);
+
+  const cleanData = (data) =>
+    omit(data, [
+      'id',
+      'documentId',
+      'locale',
+      'createdAt',
+      'updatedAt',
+      'publishedAt',
+      'createdBy',
+      'updatedBy',
+      'localizations',
+    ]);
 
   if (!schema.pluginOptions?.i18n?.localized) {
     let dbEntry = await strapi.db
@@ -476,17 +493,15 @@ const updateOrCreateSingleTypeEntry = async (
       .then((entries) => toArray(entries)?.[0]);
 
     if (!dbEntry) {
-      // deprecated:
-      // return strapi.entityService.create(slug, { data: fileEntry });
       return strapi.documents(slug).create({
-        data: fileEntry,
+        data: cleanData(fileEntry),
+        status: 'published'
       });
     } else {
-      // deprecated:
-      // return strapi.entityService.update(slug, dbEntry.id, { data: omit(fileEntry, ['id']) });
       return strapi.documents(slug).update({
-        documentId: dbEntry.id,
-        data: omit(fileEntry, ['id']),
+        documentId: dbEntry.documentId,
+        data: cleanData(fileEntry),
+        status: 'published'
       });
     }
   } else {
@@ -498,42 +513,35 @@ const updateOrCreateSingleTypeEntry = async (
       return null;
     }
 
-    let entryDefaultLocale = await strapi.db.query(slug).findOne({ where: { locale: defaultLocale } });
+    let entryDefaultLocale = await strapi.db
+      .query(slug)
+      .findOne({ where: { locale: defaultLocale } });
     if (!entryDefaultLocale) {
-      // deprecated:
-      // entryDefaultLocale = await strapi.entityService.create(slug, { data: { ...fileEntry, locale: defaultLocale } });
       entryDefaultLocale = await strapi.documents(slug).create({
-        data: { ...fileEntry, locale: defaultLocale },
+        data: cleanData(fileEntry),
+        locale: defaultLocale,
+        status: 'published',
       });
     }
 
     if (isDatumInDefaultLocale) {
-      if (!entryDefaultLocale) {
-        // deprecated:
-        // return strapi.entityService.create(slug, { data: fileEntry });
-        return strapi.documents(slug).create({
-          data: fileEntry,
-        });
-      } else {
-        // deprecated:
-        // return strapi.entityService.update(slug, entryDefaultLocale.id, { data: fileEntry });
-        return strapi.documents(slug).update({
-          documentId: entryDefaultLocale.id,
-          data: fileEntry,
-        });
-      }
+      return strapi.documents(slug).update({
+        documentId: entryDefaultLocale.documentId,
+        locale: defaultLocale,
+        data: cleanData(fileEntry),
+        status: 'published'
+      });
     } else {
-      const entryLocale = await strapi.db.query(slug).findOne({ where: { locale: fileEntry.locale } });
-      let datumLocale = { ...entryLocale, ...fileEntry };
-
-      await strapi.db.query(slug).delete({ where: { locale: fileEntry.locale } });
-
-      const insertLocalizedEntry = strapi.plugin('i18n').service('core-api').createCreateLocalizationHandler(getModel(slug));
-      return insertLocalizedEntry({ id: entryDefaultLocale.id, data: datumLocale });
+      return strapi.documents(slug).update({
+        documentId: entryDefaultLocale.documentId,
+        locale: fileEntry.locale,
+        data: cleanData(fileEntry),
+        status: 'published'
+      });
     }
   }
 };
 
 export {
-  importDataV2,
+  importDataV2
 };
